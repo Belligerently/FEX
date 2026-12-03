@@ -73,10 +73,12 @@ def run(fex, args, folder, name, *, duration=SECONDS, profiler=None):
             stats = None
             reported = None
             cpu = None
+            trailing_log = ""
             with logfile.open(errors="replace") as log:
                 while time.monotonic() < until:
                     if stats is None:
-                        stats = FRAMES.search(log.read())
+                        trailing_log = (trailing_log + log.read())[-16384:]
+                        stats = FRAMES.search(trailing_log)
                         if stats:
                             reported = time.monotonic() - start
                             cpu = cpu_seconds(process.pid)

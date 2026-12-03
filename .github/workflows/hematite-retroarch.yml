@@ -19,7 +19,9 @@ jobs:
           set -euo pipefail
           container=$(docker create --platform linux/amd64 ubuntu:24.04 bash -ec '
             apt-get update
-            apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 libx11-xcb1 libxkbcommon-x11-0
+            apt-get install -y --no-install-recommends \
+              libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 libx11-xcb1 \
+              libxcursor1 libxi6 libxinerama1 libxkbcommon-x11-0 libxrandr2
             apt-get clean
             rm -rf /var/lib/apt/lists/*
           ')
