@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 /*
 $info$
 category: LinuxSyscalls ~ Linux syscall emulation, marshaling and passthrough
@@ -53,7 +54,6 @@ $end_info$
 #include <span>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <string.h>
 #include <signal.h>
 #include <system_error>
@@ -141,59 +141,32 @@ template uint64_t GetDentsEmulation<false>(int, FEX::HLE::x64::linux_dirent*, ui
 
 template uint64_t GetDentsEmulation<true>(int, FEX::HLE::x32::linux_dirent_32*, uint32_t);
 
-static fextl::string GetShebangInterpFile(std::span<char> Data) {
-  // File isn't large enough to even contain a shebang.
-  if (Data.size() <= 2) {
+static fextl::string GetShebangInterpreter(std::string_view Header) {
+  if (!Header.starts_with("#!")) {
     return {};
   }
 
-  // Handle shebang files.
-  if (Data[0] == '#' && Data[1] == '!') {
-    fextl::string InterpreterLine {Data.begin() + 2, // strip off "#!" prefix
-                                   std::find(Data.begin(), Data.end(), '\n')};
-    fextl::vector<std::string_view> ShebangArguments = FHU::ParseArgumentsFromString(InterpreterLine);
-
-    // Executable argument
-    fextl::string ShebangProgram(ShebangArguments[0]);
-
-    // If the filename is absolute then prepend the rootfs
-    // If it is relative then don't append the rootfs
-    if (ShebangProgram[0] == '/') {
-      ShebangProgram = FEX::HLE::_SyscallHandler->RootFSPath() + ShebangProgram;
-    }
-
-    if (FHU::Filesystem::Exists(ShebangProgram)) {
-      return ShebangProgram;
-    }
-  }
-
-  return {};
-}
-
-static fextl::string GetShebangInterpFD(int FD) {
-  // We don't know the state of the FD coming in since this might be a guest tracked FD.
-  // Need to be extra careful here not to adjust file offsets and status flags.
-  //
-  // Can't use dup since that makes the FD have the same file description backing both FDs.
-
-  // The maximum length of the shebang line is `#!` + 255 chars
-  std::array<char, 257> Header;
-  const auto ChunkSize = 257l;
-  const auto ReadSize = pread(FD, Header.data(), ChunkSize, 0);
-
-  return GetShebangInterpFile(std::span<char>(Header.data(), ReadSize));
-}
-
-static fextl::string GetShebangInterpFilename(const fextl::string& Filename) {
-  // Open the Filename to determine if it is a shebang file.
-  int FD = open(Filename.c_str(), O_RDONLY | O_CLOEXEC);
-  if (FD == -1) {
+  auto InterpreterLine = Header.substr(0, Header.find('\n')).substr(2);
+  const auto Argument = FHU::TakeArgument(InterpreterLine);
+  if (Argument.empty()) {
     return {};
   }
 
-  auto Interp = GetShebangInterpFD(FD);
-  close(FD);
-  return Interp;
+  fextl::string Path {Argument};
+  if (Argument.front() == '/') {
+    Path = FEX::HLE::_SyscallHandler->RootFSPath() + Path;
+  }
+  return FHU::Filesystem::Exists(Path) ? Path : fextl::string {};
+}
+
+static ELFLoader::ELFContainer::ELFType ProbeExecutable(int FD, fextl::string& Interpreter) {
+  std::array<char, 257> Buffer;
+  const auto Header = ELFLoader::ELFContainer::ReadHeader(FD, Buffer);
+  auto Type = ELFLoader::ELFContainer::GetELFType(Header);
+  if (Type == ELFLoader::ELFContainer::TYPE_NONE) {
+    Interpreter = GetShebangInterpreter(std::string_view {Header.data(), Header.size()});
+  }
+  return Type;
 }
 
 uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname, char* const* argv, char* const* envp, ExecveAtArgs Args) {
@@ -214,9 +187,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   fextl::string ShebangInterpreter {};
 
   if (IsFDExec) {
-    Type = ELFLoader::ELFContainer::GetELFType(Args.dirfd);
-
-    ShebangInterpreter = GetShebangInterpFD(Args.dirfd);
+    Type = ProbeExecutable(Args.dirfd, ShebangInterpreter);
   } else {
     // For absolute paths, check the rootfs first (if available)
     if (pathname[0] == '/') {
@@ -235,22 +206,27 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
       return -ENOENT;
     }
 
-    int pid = getpid();
-
-    char PidSelfPath[50];
-    snprintf(PidSelfPath, 50, "/proc/%i/exe", pid);
-
-    if (strcmp(pathname, "/proc/self/exe") == 0 || strcmp(pathname, "/proc/thread-self/exe") == 0 || strcmp(pathname, PidSelfPath) == 0) {
+    std::string_view Pathname {pathname};
+    if (Pathname.starts_with("/proc/") && Pathname.ends_with("/exe")) {
       // If the application is trying to execve `/proc/self/exe` or its variants,
       // then we need to redirect this path to the true application path.
       // This is because this path is a symlink to the executing application, which is always `FEX`.
       // ex: JRE and shapez.io do this self-execution.
-      Filename = SyscallHandler->Filename();
+      if (Pathname == "/proc/self/exe" || Pathname == "/proc/thread-self/exe") {
+        Filename = SyscallHandler->Filename();
+      } else {
+        char PidSelfPath[50];
+        snprintf(PidSelfPath, sizeof(PidSelfPath), "/proc/%i/exe", getpid());
+        if (Pathname == PidSelfPath) {
+          Filename = SyscallHandler->Filename();
+        }
+      }
     }
 
-    Type = ELFLoader::ELFContainer::GetELFType(Filename);
-
-    ShebangInterpreter = GetShebangInterpFilename(Filename);
+    if (const int FD = open(Filename.c_str(), O_RDONLY | O_CLOEXEC); FD != -1) {
+      Type = ProbeExecutable(FD, ShebangInterpreter);
+      close(FD);
+    }
   }
 
   const bool IsShebang = !ShebangInterpreter.empty();

@@ -269,23 +269,7 @@ endfunction()
 add_library(FEXCore_Base STATIC ${FEXCORE_BASE_SRCS})
 target_link_libraries(FEXCore_Base PUBLIC ${LIBS})
 if (ENABLE_RUST_WILDCARD)
-  if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING)
-    message(FATAL_ERROR "The Rust wildcard matcher requires a native Linux build")
-  endif()
-  find_program(FEX_RUSTC NAMES rustc)
-  if (NOT FEX_RUSTC)
-    message(FATAL_ERROR "ENABLE_RUST_WILDCARD requires rustc")
-  endif()
-  set(WILDCARD_RUST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Utils/WildcardMatcher.rs")
-  set(WILDCARD_RUST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/fex_wildcard.o")
-  add_custom_command(OUTPUT "${WILDCARD_RUST_OBJECT}"
-    COMMAND "${FEX_RUSTC}" --edition=2021 --crate-type=lib --emit=obj --crate-name=fex_wildcard
-      -C opt-level=3 -C panic=abort -C relocation-model=pic
-      "${WILDCARD_RUST_SOURCE}" -o "${WILDCARD_RUST_OBJECT}"
-    DEPENDS "${WILDCARD_RUST_SOURCE}"
-    VERBATIM)
-  set_source_files_properties("${WILDCARD_RUST_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
-  target_sources(FEXCore_Base PRIVATE "${WILDCARD_RUST_OBJECT}")
+  fex_add_rust_object(FEXCore_Base Utils/WildcardMatcher.rs fex_wildcard)
   target_compile_definitions(FEXCore_Base PRIVATE FEX_RUST_WILDCARD=1)
 endif()
 if (MINGW)

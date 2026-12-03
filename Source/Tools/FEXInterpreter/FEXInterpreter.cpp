@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 /*
 $info$
 tags: Bin|FEX
@@ -223,14 +224,11 @@ bool InterpreterHandler(fextl::string* Filename, const fextl::string& RootFS, fe
   }
 
   std::array<char, 257> Header;
-  const auto ChunkSize = 257l;
-  const auto ReadSize = pread(FD, Header.data(), ChunkSize, 0);
+  const auto Data = ELFLoader::ELFContainer::ReadHeader(FD, Header);
   close(FD);
 
-  const auto Data = std::span<char>(Header.data(), ReadSize);
-
   // Is the file large enough for shebang
-  if (ReadSize <= 2) {
+  if (Data.size() <= 2) {
     return false;
   }
 
@@ -239,9 +237,12 @@ bool InterpreterHandler(fextl::string* Filename, const fextl::string& RootFS, fe
     std::string_view InterpreterLine {Data.begin() + 2, // strip off "#!" prefix
                                       std::find(Data.begin(), Data.end(), '\n')};
     const auto ShebangArguments = FHU::ParseArgumentsFromString(InterpreterLine);
+    if (ShebangArguments.empty()) {
+      return false;
+    }
 
     // Executable argument
-    *Filename = ShebangArguments.at(0);
+    *Filename = ShebangArguments.front();
 
     // Insert all the arguments at the start
     args->insert(args->begin(), ShebangArguments.begin(), ShebangArguments.end());

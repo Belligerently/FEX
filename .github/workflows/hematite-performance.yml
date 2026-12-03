@@ -95,10 +95,13 @@ jobs:
           cmake -S source -B instrumented-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/instrumented" \
             -DUSE_LINKER=lld-18 -DENABLE_LTO=OFF -DBUILD_TESTING=OFF \
-            -DBUILD_FEX_RUNTIME_ONLY=ON -DENABLE_RUST_WILDCARD=ON -DENABLE_PGO_GENERATE=ON
+            -DBUILD_FEX_RUNTIME_ONLY=ON -DENABLE_RUST_WILDCARD=ON -DENABLE_RUST_ELF_PROBE=ON \
+            -DENABLE_PGO_GENERATE=ON
           cmake --build instrumented-build --parallel 4
           cmake --install instrumented-build
           x86_64-linux-gnu-gcc -O2 source/unittests/HematitePerformance/compute.c -o compute
+          x86_64-linux-gnu-gcc -O2 -Wall -Wextra -Werror \
+            source/unittests/HematitePerformance/exec_probe.c -o exec-probe
 
       - name: Train and merge the native profile
         run: |
@@ -119,7 +122,8 @@ jobs:
           cmake -S source -B optimized-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/optimized" \
             -DUSE_LINKER=lld-18 -DENABLE_LTO=OFF -DBUILD_TESTING=OFF \
-            -DBUILD_FEX_RUNTIME_ONLY=ON -DENABLE_RUST_WILDCARD=ON -DFEX_PGO_PROFILE="$PWD/fex.profdata"
+            -DBUILD_FEX_RUNTIME_ONLY=ON -DENABLE_RUST_WILDCARD=ON -DENABLE_RUST_ELF_PROBE=ON \
+            -DFEX_PGO_PROFILE="$PWD/fex.profdata"
           cmake --build optimized-build --parallel 4
           cmake --install optimized-build
 
@@ -136,6 +140,17 @@ jobs:
               grep -F 'ok   TEB self pointer via gs:[0x30]' "$variant-$relocate.log"
             done
           done
+
+      - name: Verify pathname and descriptor executable probing
+        run: |
+          export FEX_ROOTFS="$PWD/rootfs"
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          printf '#!   \n' > blank-shebang
+          printf '#!/bin/sh\nprintf "exec probe passed\\n"\n' > valid-shebang
+          chmod +x blank-shebang valid-shebang
+          optimized/bin/FEX "$PWD/exec-probe" "$PWD/blank-shebang" "$PWD/valid-shebang" | tee exec-probe.log
+          grep -Fx 'exec probe passed' exec-probe.log
 
       - name: Compare stock and optimized FEX
         run: |

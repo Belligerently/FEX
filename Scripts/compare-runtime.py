@@ -12,12 +12,22 @@ from time import perf_counter
 
 
 def run(executable, env, arguments):
-    start = perf_counter()
-    completed = subprocess.run(
-        [executable, *arguments], env=env, check=True, capture_output=True,
-        text=True, timeout=60,
-    )
-    return 1000 * (perf_counter() - start), completed.stdout
+    # FEXServer may inherit these descriptors and outlive FEX. A pipe would
+    # make subprocess.run wait for the daemon to close it after the guest exits.
+    with tempfile.TemporaryFile() as output:
+        start = perf_counter()
+        completed = subprocess.run(
+            [executable, *arguments], env=env, stdout=output,
+            stderr=subprocess.STDOUT, timeout=60,
+        )
+        elapsed = 1000 * (perf_counter() - start)
+        output.seek(0)
+        stdout = output.read().decode(errors="replace")
+        if completed.returncode:
+            raise RuntimeError(
+                f"{executable} exited with status {completed.returncode}\n{stdout}"
+            )
+        return elapsed, stdout
 
 
 def compare(binaries, workloads, samples, rootfs):

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 #pragma once
 
 #include <FEXCore/fextl/map.h>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <elf.h>
 #include <functional>
+#include <span>
 #include <stddef.h>
 #include <utility>
 
@@ -134,6 +136,8 @@ public:
   };
   static ELFType GetELFType(const fextl::string& Filename);
   static ELFType GetELFType(int FD);
+  static ELFType GetELFType(std::span<const char> Header);
+  static std::span<char> ReadHeader(int FD, std::span<char> Buffer);
   static bool IsSupportedELF(const fextl::string& Filename) {
     ELFType Type = GetELFType(Filename);
     return Type == TYPE_X86_64 || Type == TYPE_X86_32;

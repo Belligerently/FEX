@@ -26,26 +26,36 @@ $end_info$
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef FEX_RUST_ELF_PROBE
+extern "C" uint8_t fex_probe_elf(const char* Data, size_t Size);
+#endif
+
 namespace ELFLoader {
 
-static ELFContainer::ELFType CheckELFType(uint8_t* Data) {
-  if (Data[EI_MAG0] != ELFMAG0 || Data[EI_MAG1] != ELFMAG1 || Data[EI_MAG2] != ELFMAG2 || Data[EI_MAG3] != ELFMAG3) {
-    return ELFContainer::ELFType::TYPE_NONE;
+static constexpr auto ELFHeaderSize = std::max(sizeof(Elf32_Ehdr), sizeof(Elf64_Ehdr));
+
+ELFContainer::ELFType ELFContainer::GetELFType(std::span<const char> Header) {
+#ifdef FEX_RUST_ELF_PROBE
+  static_assert(TYPE_NONE == 0 && TYPE_X86_64 == 1 && TYPE_X86_32 == 2 && TYPE_OTHER_ELF == 3);
+  static_assert(ELFHeaderSize == 64 && EI_CLASS == 4 && offsetof(Elf64_Ehdr, e_machine) == 18);
+  return static_cast<ELFType>(fex_probe_elf(Header.data(), Header.size()));
+#else
+  if (Header.size() < ELFHeaderSize || std::memcmp(Header.data(), ELFMAG, SELFMAG) != 0) {
+    return TYPE_NONE;
   }
 
-  if (Data[EI_CLASS] == ELFCLASS32) {
-    Elf32_Ehdr* Header = reinterpret_cast<Elf32_Ehdr*>(Data);
-    if (Header->e_machine == EM_386) {
-      return ELFContainer::ELFType::TYPE_X86_32;
-    }
-  } else if (Data[EI_CLASS] == ELFCLASS64) {
-    Elf64_Ehdr* Header = reinterpret_cast<Elf64_Ehdr*>(Data);
-    if (Header->e_machine == EM_X86_64) {
-      return ELFContainer::ELFType::TYPE_X86_64;
-    }
+  constexpr auto MachineOffset = offsetof(Elf64_Ehdr, e_machine);
+  static_assert(MachineOffset == offsetof(Elf32_Ehdr, e_machine));
+  const auto* Bytes = reinterpret_cast<const unsigned char*>(Header.data());
+  const auto Machine = Bytes[MachineOffset] | (Bytes[MachineOffset + 1] << 8);
+  if (Bytes[EI_CLASS] == ELFCLASS32 && Machine == EM_386) {
+    return TYPE_X86_32;
   }
-
-  return ELFContainer::ELFType::TYPE_OTHER_ELF;
+  if (Bytes[EI_CLASS] == ELFCLASS64 && Machine == EM_X86_64) {
+    return TYPE_X86_64;
+  }
+  return TYPE_OTHER_ELF;
+#endif
 }
 
 ELFContainer::ELFType ELFContainer::GetELFType(const fextl::string& Filename) {
@@ -61,24 +71,17 @@ ELFContainer::ELFType ELFContainer::GetELFType(const fextl::string& Filename) {
 }
 
 ELFContainer::ELFType ELFContainer::GetELFType(int FD) {
-  // We don't know the state of the FD coming in since this might be a guest tracked FD.
-  // Need to be extra careful here not to adjust file offsets and status flags.
-  //
-  // We can't use dup since that makes the FD have the same underlying state backing both FDs.
-
-  constexpr size_t ELFHeaderSize = std::max(sizeof(Elf32_Ehdr), sizeof(Elf64_Ehdr));
   std::array<char, ELFHeaderSize> RawFile;
+  return GetELFType(ReadHeader(FD, RawFile));
+}
 
-  // A short read already identifies a file too small to be an ELF. Do not stat it first.
+std::span<char> ELFContainer::ReadHeader(int FD, std::span<char> Buffer) {
+  // This may be a guest-owned descriptor. Leave its file offset untouched.
   ssize_t Size;
   do {
-    Size = pread(FD, RawFile.data(), RawFile.size(), 0);
+    Size = pread(FD, Buffer.data(), Buffer.size(), 0);
   } while (Size < 0 && errno == EINTR);
-  if (Size != static_cast<ssize_t>(RawFile.size())) {
-    return ELFType::TYPE_NONE;
-  }
-
-  return CheckELFType(reinterpret_cast<uint8_t*>(RawFile.data()));
+  return Size < 0 ? Buffer.first(0) : Buffer.first(static_cast<size_t>(Size));
 }
 
 ELFContainer::ELFContainer(const fextl::string& Filename, const fextl::string& RootFS, bool CustomInterpreter) {

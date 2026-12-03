@@ -1,12 +1,24 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 #pragma once
 #include <FEXCore/fextl/vector.h>
-#include <FEXCore/fextl/fmt.h>
-
-#include <algorithm>
 #include <string_view>
 
 namespace FHU {
+
+static inline std::string_view TakeArgument(std::string_view& Remaining) {
+  const auto Start = Remaining.find_first_not_of(' ');
+  if (Start == std::string_view::npos) {
+    Remaining = {};
+    return {};
+  }
+
+  Remaining.remove_prefix(Start);
+  const auto End = Remaining.find(' ');
+  const auto Argument = Remaining.substr(0, End);
+  Remaining.remove_prefix(Argument.size());
+  return Argument;
+}
 
 /**
  * @brief Parses a string of arguments, returning a vector of string_views.
@@ -18,21 +30,9 @@ namespace FHU {
 static inline fextl::vector<std::string_view> ParseArgumentsFromString(const std::string_view ArgumentString) {
   fextl::vector<std::string_view> Arguments;
 
-  auto Begin = ArgumentString.begin();
-  auto ArgEnd = Begin;
-  const auto End = ArgumentString.end();
-  while (ArgEnd != End && Begin != End) {
-    // The end of an argument ends with a space or the end of the interpreter line.
-    ArgEnd = std::find(Begin, End, ' ');
-
-    if (Begin != ArgEnd) {
-      const auto View = std::string_view(Begin, ArgEnd - Begin);
-      if (!View.empty()) {
-        Arguments.emplace_back(View);
-      }
-    }
-
-    Begin = ArgEnd + 1;
+  auto Remaining = ArgumentString;
+  for (auto Argument = TakeArgument(Remaining); !Argument.empty(); Argument = TakeArgument(Remaining)) {
+    Arguments.emplace_back(Argument);
   }
 
   return Arguments;
