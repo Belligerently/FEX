@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: MPL-2.0
+name: RetroArch under Hematite on ARM64
+
+on:
+  push:
+    branches: [hematite/retroarch-benchmark]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rootfs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Prepare Ubuntu amd64 with Mesa software rendering
+        run: |
+          set -euo pipefail
+          container=$(docker create --platform linux/amd64 ubuntu:24.04 bash -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 libx11-xcb1 libxkbcommon-x11-0
+            apt-get clean
+            rm -rf /var/lib/apt/lists/*
+          ')
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          docker start -a "$container"
+          docker export "$container" | zstd -q -T0 -o ubuntu-amd64-mesa.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amd64-mesa-rootfs
+          path: ubuntu-amd64-mesa.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  compare:
+    needs: rootfs
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASELINE: efe2bb7c63733a9b8682913441e592119a0d3863
+      HEMATITE_TAG: v2026.12.3
+      HEMATITE_COMMIT: 4cf39c62b1448ebf1b142c6e20c3a6f7ef5b7a20
+      CC: clang-18
+      CXX: clang++-18
+    steps:
+      - name: Verify CPU and kernel page size
+        run: |
+          uname -m
+          getconf PAGESIZE
+          test "$(uname -m)" = aarch64
+          test "$(getconf PAGESIZE)" = 4096
+
+      - name: Install the native and guest build tools
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            autoconf clang-18 cmake gcc-mingw-w64-x86-64 gcc-x86-64-linux-gnu \
+            libc6-dev-amd64-cross libclang-rt-18-dev libssl-dev lld-18 llvm-18 ninja-build pkgconf \
+            xauth xvfb
+          rustc --version
+
+      - name: Check out candidate and upstream baseline
+        env:
+          CANDIDATE_REPOSITORY: ${{ github.repository }}
+          CANDIDATE_COMMIT: ${{ github.sha }}
+        run: |
+          git init source
+          git -C source remote add origin "https://github.com/$CANDIDATE_REPOSITORY.git"
+          git -C source fetch --depth 1 origin "$CANDIDATE_COMMIT" "$BASELINE"
+          git -C source checkout --detach "$BASELINE"
+          git -C source submodule update --init --recursive --depth 1 --jobs 4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: amd64-mesa-rootfs
+
+      - name: Prepare the x86-64 RootFS and Hematite release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir rootfs release
+          tar --zstd -xf ubuntu-amd64-mesa.tar.zst -C rootfs --exclude=dev --no-same-owner
+          rm ubuntu-amd64-mesa.tar.zst
+
+          gh release download "$HEMATITE_TAG" --repo Belligerently/hematite \
+            --pattern '*-linux-x86_64.tar.gz*' --dir release
+          (
+            cd release
+            sha256sum --check -- *.sha256
+            tar -xzf ./*.tar.gz --strip-components=1 --wildcards '*/hematite'
+          )
+          file release/hematite
+
+      - name: Build Hematite hello.exe
+        run: |
+          git clone --depth 1 --branch "$HEMATITE_TAG" \
+            https://github.com/Belligerently/hematite.git hematite-source
+          test "$(git -C hematite-source rev-parse HEAD)" = "$HEMATITE_COMMIT"
+          make -C hematite-source/tests/homebrew/hello build/hello.exe
+          file hematite-source/tests/homebrew/hello/build/hello.exe
+
+      - name: Build stock FEX
+        run: |
+          cmake -S source -B stock-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/stock" \
+            -DUSE_LINKER=lld-18 -DENABLE_LTO=OFF -DBUILD_TESTING=OFF -DBUILD_FEXCONFIG=OFF
+          cmake --build stock-build --parallel 4
+          cmake --install stock-build
+
+      - name: Build the instrumented candidate
+        env:
+          CANDIDATE_COMMIT: ${{ github.sha }}
+        run: |
+          git -C source checkout --detach "$CANDIDATE_COMMIT"
+          git -C source submodule update --init --recursive --depth 1 --jobs 4
+          cmake -S source -B instrumented-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/instrumented" \
+            -DUSE_LINKER=lld-18 -DENABLE_LTO=OFF -DBUILD_TESTING=OFF \
+            -DBUILD_FEX_RUNTIME_ONLY=ON -DENABLE_RUST_WILDCARD=ON -DENABLE_RUST_ELF_PROBE=ON \
+            -DENABLE_PGO_GENERATE=ON
+          cmake --build instrumented-build --parallel 4
+          cmake --install instrumented-build
+          x86_64-linux-gnu-gcc -O2 source/unittests/HematitePerformance/compute.c -o compute
+          x86_64-linux-gnu-gcc -O2 -Wall -Wextra -Werror \
+            source/unittests/HematitePerformance/exec_probe.c -o exec-probe
+
+      - name: Train and merge the native profile
+        run: |
+          export FEX_ROOTFS="$PWD/rootfs"
+          export LLVM_PROFILE_FILE="$PWD/profiles/%p-%m.profraw"
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          mkdir profiles
+          instrumented/bin/FEX "$FEX_ROOTFS/bin/true"
+          instrumented/bin/FEX "$PWD/release/hematite" run "$PWD/hematite-source/tests/homebrew/hello/build/hello.exe"
+          instrumented/bin/FEX "$PWD/compute"
+          instrumented/bin/FEX "$FEX_ROOTFS/bin/bash" -c 'for i in {1..10}; do /bin/true || exit; done'
+          llvm-profdata-18 merge profiles -o fex.profdata
+          llvm-profdata-18 show fex.profdata
+
+      - name: Build the optimized candidate
+        run: |
+          cmake -S source -B optimized-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/optimized" \
+            -DUSE_LINKER=lld-18 -DENABLE_LTO=OFF -DBUILD_TESTING=OFF \
+            -DBUILD_FEX_RUNTIME_ONLY=ON -DENABLE_RUST_WILDCARD=ON -DENABLE_RUST_ELF_PROBE=ON \
+            -DFEX_PGO_PROFILE="$PWD/fex.profdata"
+          cmake --build optimized-build --parallel 4
+          cmake --install optimized-build
+
+      - name: Verify preferred and relocated Hematite runs
+        run: |
+          export FEX_ROOTFS="$PWD/rootfs"
+          for variant in stock optimized; do
+            XDG_RUNTIME_DIR=$(mktemp -d)
+            export XDG_RUNTIME_DIR
+            for relocate in 0 1; do
+              HEMATITE_FORCE_RELOCATE="$relocate" "$variant/bin/FEX" "$PWD/release/hematite" \
+                run "$PWD/hematite-source/tests/homebrew/hello/build/hello.exe" | tee "$variant-$relocate.log"
+              grep -Fx 'all checks passed' "$variant-$relocate.log"
+              grep -F 'ok   TEB self pointer via gs:[0x30]' "$variant-$relocate.log"
+            done
+          done
+
+      - name: Fetch and verify the official RetroArch UWP package
+        run: |
+          archive=RetroArch-msvc2019-UWP_x64.appx
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            -O "https://buildbot.libretro.com/stable/1.19.1/windows-msvc2019-uwp/x64/$archive"
+          printf '%s  %s\n' 75ee6cd25c723fb2f7bc803d128b92f0f4753c92bf6842ac5377edcb7dd58aed "$archive" | sha256sum --check
+          unzip -q "$archive" -d retroarch
+          test -f retroarch/AppxManifest.xml
+          rm "$archive"
+
+      - name: Enable CPU sampling when available
+        run: |
+          if sudo apt-get install -y --no-install-recommends linux-tools-generic; then
+            perf=$(find /usr/lib/linux-tools* -name perf -type f | head -1)
+            if [[ -n "$perf" ]] && sudo sysctl -w kernel.perf_event_paranoid=1 && "$perf" stat -e cpu-clock:u true; then
+              printf 'RETROARCH_PERF=%s\n' "$perf" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Benchmark the RetroArch menu
+        run: |
+          profile=()
+          if [[ -n "${RETROARCH_PERF:-}" ]]; then
+            profile=(--perf "$RETROARCH_PERF")
+          fi
+          xvfb-run -a -s '-screen 0 800x600x24' \
+            python3 source/Scripts/benchmark-retroarch.py stock/bin/FEX optimized/bin/FEX \
+            rootfs release/hematite retroarch --logs retroarch-logs "${profile[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retroarch-benchmark-logs
+          path: |
+            retroarch-logs/*.log
+            retroarch-logs/*-profile.txt
+          if-no-files-found: ignore
+          retention-days: 5
