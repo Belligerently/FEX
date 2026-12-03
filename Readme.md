@@ -36,3 +36,17 @@ Follow the guide on the official FEX-Emu Wiki [here](https://wiki.fex-emu.com/in
 
 ### Navigating the Source
 See the [Source Outline](docs/SourceOutline.md) for more information.
+
+## Licensing
+
+Upstream FEX code is available under the [MIT license](LICENSE).
+Keep the original MIT license and copyright notices with copies of that code.
+Third-party components retain their respective licenses.
+
+The Belligerently fork uses the [Mozilla Public License 2.0](LICENSE-MPL-2.0) for new source files and existing FEX source files modified for the fork's performance work.
+Add an `SPDX-License-Identifier: MPL-2.0` notice to each covered file when the performance change lands.
+For existing FEX files, retain the upstream copyright and MIT notices and identify MPL 2.0 as the license for the modified file as distributed by this fork.
+The upstream MIT grant continues to apply to the original code.
+
+When distributing binaries that include MPL-covered code, tell recipients how to obtain the corresponding MPL-covered source.
+For distribution with GPLv3 Hematite, use MPL 2.0 section 3.3 where applicable.
