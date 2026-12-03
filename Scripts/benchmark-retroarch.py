@@ -16,6 +16,12 @@ FRAMES = re.compile(r"hematite: (\d+) frames in ([\d.]+) s \(([\d.]+) fps\)")
 SECONDS = 5
 
 
+def cpu_seconds(pid):
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    fields = stat[stat.rfind(")") + 2:].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
 def stop(process):
     try:
         os.killpg(process.pid, signal.SIGTERM)
@@ -66,18 +72,20 @@ def run(fex, args, folder, name, *, duration=SECONDS, profiler=None):
             until = start + 90
             stats = None
             reported = None
+            cpu = None
             with logfile.open(errors="replace") as log:
                 while time.monotonic() < until:
                     if stats is None:
                         stats = FRAMES.search(log.read())
                         if stats:
                             reported = time.monotonic() - start
+                            cpu = cpu_seconds(process.pid)
                     if stats and screenshot.is_file() and screenshot.stat().st_size > 1024:
                         pixels = screenshot.read_bytes()
                         if pixels.startswith(b"P6") and len(set(pixels[128:])) > 1:
                             args.logs.mkdir(parents=True, exist_ok=True)
                             (args.logs / f"{name}.log").write_bytes(logfile.read_bytes())
-                            return reported - float(stats[2]), float(stats[3])
+                            return reported - float(stats[2]), float(stats[3]), cpu
                     if process.poll() is not None:
                         break
                     time.sleep(0.01)
@@ -116,20 +124,23 @@ def main():
             # Desktop RetroArch may exit on its first launch when it changes
             # its selected graphics driver. Give each identical state to warm.
             try:
-                run(binaries[index], args, folder, f"{labels[index]}-warm", duration=0)
+                run(binaries[index], args, folder, f"{labels[index]}-warm", duration=2)
             except RuntimeError as error:
                 print(error, flush=True)
-                run(binaries[index], args, folder, f"{labels[index]}-warm-retry", duration=0)
+                run(binaries[index], args, folder, f"{labels[index]}-warm-retry", duration=2)
         results = [[], []]
         for sample in range(args.samples):
             for index in (0, 1) if sample % 2 == 0 else (1, 0):
                 name = f"{labels[index]}-{sample + 1}"
                 result = run(binaries[index], args, directories[index], name)
                 results[index].append(result)
-                print(f"{name}: first frame ~{result[0]:.3f} s, {result[1]:.0f} fps", flush=True)
+                print(
+                    f"{name}: first frame ~{result[0]:.3f} s, {result[1]:.0f} fps, "
+                    f"{result[2]:.2f} CPU s", flush=True,
+                )
         for label, result in zip(labels, results, strict=True):
-            startup, fps = map(median, zip(*result, strict=True))
-            print(f"{label} median: first frame ~{startup:.3f} s, {fps:.0f} fps", flush=True)
+            startup, fps, cpu = map(median, zip(*result, strict=True))
+            print(f"{label} median: first frame ~{startup:.3f} s, {fps:.0f} fps, {cpu:.2f} CPU s", flush=True)
         if args.perf:
             for index, label in enumerate(labels):
                 run(binaries[index], args, directories[index], f"{label}-profile", profiler=args.perf)
