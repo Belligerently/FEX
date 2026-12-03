@@ -5,6 +5,7 @@
 import argparse
 import os
 from pathlib import Path
+from select import POLLIN, poll
 from statistics import median
 import subprocess
 import tempfile
@@ -16,16 +17,24 @@ def run(executable, env, arguments):
     # make subprocess.run wait for the daemon to close it after the guest exits.
     with tempfile.TemporaryFile() as output:
         start = perf_counter()
-        completed = subprocess.run(
-            [executable, *arguments], env=env, stdout=output,
-            stderr=subprocess.STDOUT, timeout=60,
-        )
-        elapsed = 1000 * (perf_counter() - start)
+        with subprocess.Popen(
+            [executable, *arguments], env=env, stdout=output, stderr=subprocess.STDOUT,
+        ) as process:
+            # A blocking pidfd poll preserves short-run timing precision while
+            # still bounding a failed workload.
+            with os.fdopen(os.pidfd_open(process.pid), "rb", buffering=0) as pidfd:
+                watcher = poll()
+                watcher.register(pidfd.fileno(), POLLIN)
+                if not watcher.poll(60_000):
+                    process.kill()
+                    raise subprocess.TimeoutExpired(process.args, 60)
+            status = process.wait()
+            elapsed = 1000 * (perf_counter() - start)
         output.seek(0)
         stdout = output.read().decode(errors="replace")
-        if completed.returncode:
+        if status:
             raise RuntimeError(
-                f"{executable} exited with status {completed.returncode}\n{stdout}"
+                f"{executable} exited with status {status}\n{stdout}"
             )
         return elapsed, stdout
 
