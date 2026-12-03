@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 /*
 $info$
 tags: backend|arm64
@@ -248,10 +249,16 @@ DEF_OP(Jump) {
 DEF_OP(CondJump) {
   auto Op = IROp->C<IR::IROp_CondJump>();
 
-  auto TrueTargetLabel = JumpTarget(Op->TrueBlock);
+  const auto TrueTarget = JumpTarget(Op->TrueBlock);
+  const auto FalseTarget = JumpTarget(Op->FalseBlock);
+  // An already bound false edge still needs the suspend check emitted by the
+  // pending-branch path. Entry point stubs are also excluded by the caller.
+  const bool Invert = TrueTarget == NextFallthroughLabel && !FalseTarget->Backward.Location;
+  const auto TakenTarget = Invert ? FalseTarget : TrueTarget;
 
   if (Op->FromNZCV) {
-    b_OrRestart(MapCC(Op->Cond), TrueTargetLabel);
+    const auto Condition = MapCC(Op->Cond);
+    b_OrRestart(Invert ? InvertCondition(Condition) : Condition, TakenTarget);
   } else {
     uint64_t Const;
     const bool isConst = IsInlineConstant(Op->Cmp2, &Const);
@@ -262,24 +269,26 @@ DEF_OP(CondJump) {
     LOGMAN_THROW_A_FMT(IsGPR(Op->Cmp1), "CondJump: Expected GPR");
     LOGMAN_THROW_A_FMT(isConst, "CondJump: Expected constant source");
 
-    if (Op->Cond == IR::CondClass::EQ) {
+    if (Op->Cond == IR::CondClass::EQ || Op->Cond == IR::CondClass::NEQ) {
       LOGMAN_THROW_A_FMT(Const == 0, "CondJump: Expected 0 source");
-      cbz_OrRestart(Size, Reg, TrueTargetLabel);
-    } else if (Op->Cond == IR::CondClass::NEQ) {
-      LOGMAN_THROW_A_FMT(Const == 0, "CondJump: Expected 0 source");
-      cbnz_OrRestart(Size, Reg, TrueTargetLabel);
-    } else if (Op->Cond == IR::CondClass::TSTZ) {
+      if ((Op->Cond == IR::CondClass::NEQ) != Invert) {
+        cbnz_OrRestart(Size, Reg, TakenTarget);
+      } else {
+        cbz_OrRestart(Size, Reg, TakenTarget);
+      }
+    } else if (Op->Cond == IR::CondClass::TSTZ || Op->Cond == IR::CondClass::TSTNZ) {
       LOGMAN_THROW_A_FMT(Const < 64, "CondJump: Expected valid bit source");
-      tbz_OrRestart(Reg, Const, TrueTargetLabel);
-    } else if (Op->Cond == IR::CondClass::TSTNZ) {
-      LOGMAN_THROW_A_FMT(Const < 64, "CondJump: Expected valid bit source");
-      tbnz_OrRestart(Reg, Const, TrueTargetLabel);
+      if ((Op->Cond == IR::CondClass::TSTNZ) != Invert) {
+        tbnz_OrRestart(Reg, Const, TakenTarget);
+      } else {
+        tbz_OrRestart(Reg, Const, TakenTarget);
+      }
     } else {
       LOGMAN_THROW_A_FMT(false, "CondJump expected simple condition");
     }
   }
 
-  PendingTargetLabel = JumpTarget(Op->FalseBlock);
+  PendingTargetLabel = Invert ? TrueTarget : FalseTarget;
 }
 
 DEF_OP(Syscall) {

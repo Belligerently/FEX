@@ -56,7 +56,7 @@ def run(fex, args, folder, name, *, duration=SECONDS, profiler=None):
     command = [fex, args.hematite, "run", "--desktop", "--mute", args.package]
     watcher = None
     if profiler:
-        environment["FEX_GLOBALJITNAMING"] = "1"
+        environment["FEX_LIBRARYJITNAMING"] = "1"
     with logfile.open("wb") as output:
         start = time.monotonic()
         process = subprocess.Popen(command, env=environment, stdout=output,
@@ -99,7 +99,7 @@ def run(fex, args, folder, name, *, duration=SECONDS, profiler=None):
                 if perf_data.is_file():
                     with (args.logs / f"{name}-profile.txt").open("w") as report:
                         subprocess.run(
-                            [profiler, "report", "--stdio", "--no-children", "--percent-limit", "0.5",
+                            [profiler, "report", "--stdio", "--no-children", "--call-graph", "none", "--percent-limit", "0.1",
                              "--sort", "dso,symbol", "-i", perf_data],
                             stdout=report, check=False,
                         )

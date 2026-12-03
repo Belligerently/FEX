@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 /*
 $info$
 glossary: Splatter ~ a code generator backend that concatenates configurable macros instead of doing isel
@@ -939,7 +940,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
   PendingTargetLabel = nullptr;
   PendingCallReturnTargetLabel = nullptr;
 
-  for (auto [BlockNode, BlockHeader] : IR->GetBlocks()) {
+  const auto Blocks = IR->GetBlocks();
+  const auto End = Blocks.end();
+  for (auto Block = Blocks.begin(); Block != End;) {
+    auto [BlockNode, BlockHeader] = *Block;
+    ++Block;
+    NextFallthroughLabel = nullptr;
+    if (Block != End) {
+      auto Next = (*Block).Header->CW<IR::IROp_CodeBlock>();
+      if (!Next->EntryPoint) {
+        NextFallthroughLabel = &JumpTargets[Next->ID];
+      }
+    }
     auto BlockIROp = BlockHeader->CW<FEXCore::IR::IROp_CodeBlock>();
 #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED
     LOGMAN_THROW_A_FMT(BlockIROp->Header.Op == IR::OP_CODEBLOCK, "IR type failed to be a code block");
