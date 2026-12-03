@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 #pragma once
 #include <FEXCore/Utils/TypeDefines.h>
 
@@ -47,6 +48,11 @@ public:
   void Register(FEXCore::JITSymbolBuffer* Buffer, const void* HostAddr, uint64_t GuestAddr, uint32_t CodeSize);
   void Register(FEXCore::JITSymbolBuffer* Buffer, const void* HostAddr, uint32_t CodeSize, std::string_view Name, uintptr_t Offset);
   void RegisterNamedRegion(FEXCore::JITSymbolBuffer* Buffer, const void* HostAddr, uint32_t CodeSize, std::string_view Name);
+  void Flush(FEXCore::JITSymbolBuffer* Buffer) {
+    if (fd != -1 && Buffer->Offset != 0) {
+      WriteBuffer(Buffer, true);
+    }
+  }
 
 private:
   int fd {-1};

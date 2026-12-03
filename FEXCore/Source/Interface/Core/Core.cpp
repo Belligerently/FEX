@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 /*
 $info$
 category: glue ~ Logic that binds various parts together
@@ -88,7 +89,7 @@ ContextImpl::ContextImpl(const FEXCore::HostFeatures& Features)
     Config.VirtualMemSize = 1ULL << 32;
   }
 
-  if (Config.BlockJITNaming() || Config.GlobalJITNaming() || Config.LibraryJITNaming()) {
+  if (Config.BlockJITNaming() || Config.GlobalJITNaming() || Config.LibraryJITNaming() || Config.GuestInstructionJITNaming()) {
     // Only initialize symbols file if enabled. Ensures we don't pollute /tmp with empty files.
     Symbols.InitFile(Features.ProcessPID);
   }
@@ -436,7 +437,7 @@ FEXCore::Core::InternalThreadState* ContextImpl::CreateThread(const FEXCore::Cor
 
   Thread->CurrentFrame->State.DeferredSignalRefCount.Store(0);
 
-  if (Config.BlockJITNaming() || Config.GlobalJITNaming() || Config.LibraryJITNaming()) {
+  if (Config.BlockJITNaming() || Config.GlobalJITNaming() || Config.LibraryJITNaming() || Config.GuestInstructionJITNaming()) {
     // Allocate a JIT symbol buffer only if enabled.
     Thread->SymbolBuffer = JITSymbols::AllocateBuffer();
   }
@@ -482,7 +483,7 @@ void ContextImpl::LockBeforeFork(FEXCore::Core::InternalThreadState* Thread) {
 #endif
 
 void ContextImpl::OnCodeBufferAllocated(const fextl::shared_ptr<CPU::CodeBuffer>& Buffer) {
-  if (Config.GlobalJITNaming()) {
+  if (Config.GlobalJITNaming() && !Config.GuestInstructionJITNaming()) {
     Symbols.RegisterJITSpace(Buffer->GetBufferBase(), Buffer->TotalAllocationSize());
   }
 
@@ -806,7 +807,7 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
 
   // Generate IR + Meta Info
   auto [IRView, TotalInstructions, TotalInstructionsLength, StartAddr, Length, NeedsAddGuestCodeRanges] =
-    GenerateIR(Thread, GuestRIP, Config.GDBSymbols(), MaxInst);
+    GenerateIR(Thread, GuestRIP, Config.GDBSymbols() || Config.GuestInstructionJITNaming(), MaxInst);
   if (!IRView) {
     Thread->FrontendDecoder->ValidateDisownedOrFree();
     Thread->OpDispatcher->ValidateDisownedOrFree();
@@ -942,7 +943,19 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
   LOGMAN_THROW_A_FMT(StartAddr == GuestRIP, "StartAddr offset from GuestRIP");
 
   // The core managed to compile the code.
-  if (Config.BlockJITNaming()) {
+  if (Config.GuestInstructionJITNaming()) {
+    const auto& Opcodes = DebugData->GuestOpcodes;
+    for (size_t Index = 0; Index < Opcodes.size(); ++Index) {
+      const auto& Opcode = Opcodes[Index];
+      const auto End = Index + 1 < Opcodes.size() ? Opcodes[Index + 1].HostEntryOffset : DebugData->ExecutableEndOffset;
+      if (End <= Opcode.HostEntryOffset) {
+        continue;
+      }
+      const auto GuestPC = GuestRIP + static_cast<int32_t>(Opcode.GuestEntryOffset);
+      Symbols.Register(Thread->SymbolBuffer.get(), CompiledCode.BlockBegin + Opcode.HostEntryOffset, GuestPC, End - Opcode.HostEntryOffset);
+    }
+    Symbols.Flush(Thread->SymbolBuffer.get());
+  } else if (Config.BlockJITNaming()) {
     auto FragmentBasePtr = CompiledCode.BlockBegin;
 
     auto GuestRIPLookup = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
@@ -951,7 +964,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
       for (auto& Subblock : DebugData->Subblocks) {
         auto BlockBasePtr = FragmentBasePtr + Subblock.HostCodeOffset;
         if (GuestRIPLookup) {
-          Symbols.Register(Thread->SymbolBuffer.get(), BlockBasePtr, CompiledCode.Size, GuestRIPLookup->FileInfo.Filename,
+          Symbols.Register(Thread->SymbolBuffer.get(), BlockBasePtr, Subblock.HostCodeSize, GuestRIPLookup->FileInfo.Filename,
                            GuestRIP - GuestRIPLookup->FileStartVA);
         } else {
           Symbols.Register(Thread->SymbolBuffer.get(), BlockBasePtr, GuestRIP, Subblock.HostCodeSize);
@@ -970,7 +983,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
   if (Config.LibraryJITNaming() || Config.GDBSymbols()) {
     auto MappedSection = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
     if (MappedSection) {
-      if (Config.LibraryJITNaming()) {
+      if (Config.LibraryJITNaming() && !Config.GuestInstructionJITNaming()) {
         Symbols.RegisterNamedRegion(Thread->SymbolBuffer.get(), CodePtr, DebugData->HostCodeSize, MappedSection->FileInfo.Filename);
       }
 

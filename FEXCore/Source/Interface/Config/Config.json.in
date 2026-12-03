@@ -477,6 +477,15 @@
           "Has some file writing overhead per JIT block"
         ]
       },
+      "GuestInstructionJITNaming": {
+        "Type": "bool",
+        "Default": "false",
+        "AffectsCodeGen": "true",
+        "Desc": [
+          "Annotate native perf-map ranges with the guest instruction addresses",
+          "Adds translation and profiling overhead. Enable only during diagnosis"
+        ]
+      },
       "GDBSymbols": {
         "Type": "bool",
         "Default": "false",

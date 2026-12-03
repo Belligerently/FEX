@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 #pragma once
 
 #include <FEXCore/Utils/AllocatorHooks.h>
@@ -28,6 +29,7 @@ struct DebugDataGuestOpcode {
  */
 struct DebugData : public FEXCore::Allocator::FEXAllocOperators {
   uint64_t HostCodeSize; ///< The size of the code generated in the host JIT
+  uint32_t ExecutableEndOffset {};
   fextl::vector<DebugDataSubblock> Subblocks;
   fextl::vector<DebugDataGuestOpcode> GuestOpcodes;
   fextl::vector<FEXCore::CPU::Relocation>* Relocations;

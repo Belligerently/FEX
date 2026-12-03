@@ -3,7 +3,7 @@ name: RetroArch under Hematite on ARM64
 
 on:
   push:
-    branches: [hematite/retroarch-benchmark]
+    branches: [hematite/retroarch-benchmark, hematite/jit-profile]
   workflow_dispatch:
 
 permissions:
@@ -48,6 +48,7 @@ jobs:
       HEMATITE_COMMIT: 4cf39c62b1448ebf1b142c6e20c3a6f7ef5b7a20
       CC: clang-18
       CXX: clang++-18
+      TRACE_ONLY: ${{ github.ref_name == 'hematite/jit-profile' }}
     steps:
       - name: Verify CPU and kernel page size
         run: |
@@ -106,6 +107,7 @@ jobs:
           file hematite-source/tests/homebrew/hello/build/hello.exe
 
       - name: Build stock FEX
+        if: env.TRACE_ONLY != 'true'
         run: |
           cmake -S source -B stock-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/stock" \
@@ -114,6 +116,7 @@ jobs:
           cmake --install stock-build
 
       - name: Build the instrumented candidate
+        if: env.TRACE_ONLY != 'true'
         env:
           CANDIDATE_COMMIT: ${{ github.sha }}
         run: |
@@ -131,6 +134,7 @@ jobs:
             source/unittests/HematitePerformance/exec_probe.c -o exec-probe
 
       - name: Train and merge the native profile
+        if: env.TRACE_ONLY != 'true'
         run: |
           export FEX_ROOTFS="$PWD/rootfs"
           export LLVM_PROFILE_FILE="$PWD/profiles/%p-%m.profraw"
@@ -145,16 +149,24 @@ jobs:
           llvm-profdata-18 show fex.profdata
 
       - name: Build the optimized candidate
+        env:
+          CANDIDATE_COMMIT: ${{ github.sha }}
         run: |
+          profile=(-DFEX_PGO_PROFILE="$PWD/fex.profdata")
+          if [[ "$TRACE_ONLY" == true ]]; then
+            git -C source checkout --detach "$CANDIDATE_COMMIT"
+            profile=()
+          fi
           cmake -S source -B optimized-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/optimized" \
             -DUSE_LINKER=lld-18 -DENABLE_LTO=OFF -DBUILD_TESTING=OFF \
             -DBUILD_FEX_RUNTIME_ONLY=ON -DENABLE_RUST_WILDCARD=ON -DENABLE_RUST_ELF_PROBE=ON \
-            -DFEX_PGO_PROFILE="$PWD/fex.profdata"
+            "${profile[@]}"
           cmake --build optimized-build --parallel 4
           cmake --install optimized-build
 
       - name: Verify preferred and relocated Hematite runs
+        if: env.TRACE_ONLY != 'true'
         run: |
           export FEX_ROOTFS="$PWD/rootfs"
           for variant in stock optimized; do
@@ -192,6 +204,9 @@ jobs:
           profile=()
           if [[ -n "${RETROARCH_PERF:-}" ]]; then
             profile=(--perf "$RETROARCH_PERF")
+          fi
+          if [[ "$TRACE_ONLY" == true ]]; then
+            profile+=(--profile-only)
           fi
           xvfb-run -a -s '-screen 0 800x600x24' \
             python3 source/Scripts/benchmark-retroarch.py stock/bin/FEX optimized/bin/FEX \
