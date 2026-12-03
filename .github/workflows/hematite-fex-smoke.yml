@@ -1,0 +1,77 @@
+name: Hematite stock FEX smoke test
+
+on:
+  push:
+    branches: [hematite/stock-fex-smoke]
+    paths: [.github/workflows/hematite-fex-smoke.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hello:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      HEMATITE_TAG: v2026.12.3
+      HEMATITE_COMMIT: 4cf39c62b1448ebf1b142c6e20c3a6f7ef5b7a20
+      ROOTFS_ARCHIVE: ubuntu-base-24.04.5-base-amd64.tar.gz
+      ROOTFS_SHA256: e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86
+    steps:
+      - name: Verify ARM64 and 4 KiB pages
+        run: |
+          uname -m
+          getconf PAGESIZE
+          test "$(uname -m)" = aarch64
+          test "$(getconf PAGESIZE)" = 4096
+
+      - name: Install stock FEX and the fixture compiler
+        run: |
+          sudo add-apt-repository -y -n ppa:fex-emu/fex
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            fex-emu-armv8.0 gcc-mingw-w64-x86-64
+          dpkg-query -W fex-emu-armv8.0
+
+      - name: Prepare the x86-64 RootFS and Hematite release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir rootfs release
+          curl --fail --silent --show-error --location --retry 3 \
+            -O "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$ROOTFS_ARCHIVE"
+          printf '%s  %s\n' "$ROOTFS_SHA256" "$ROOTFS_ARCHIVE" | sha256sum --check
+          tar -xzf "$ROOTFS_ARCHIVE" -C rootfs --exclude='./dev' --no-same-owner
+
+          gh release download "$HEMATITE_TAG" --repo Belligerently/hematite \
+            --pattern '*-linux-x86_64.tar.gz*' --dir release
+          (
+            cd release
+            sha256sum --check -- *.sha256
+            tar -xzf ./*.tar.gz --strip-components=1 --wildcards '*/hematite'
+          )
+          file release/hematite
+
+      - name: Build Hematite hello.exe
+        run: |
+          git clone --depth 1 --branch "$HEMATITE_TAG" \
+            https://github.com/Belligerently/hematite.git hematite-source
+          test "$(git -C hematite-source rev-parse HEAD)" = "$HEMATITE_COMMIT"
+          make -C hematite-source/tests/homebrew/hello build/hello.exe
+          file hematite-source/tests/homebrew/hello/build/hello.exe
+
+      - name: Run hello.exe under FEX at preferred and relocated bases
+        shell: bash
+        run: |
+          export FEX_ROOTFS="$PWD/rootfs"
+          fex=$(command -v FEX || command -v FEXInterpreter)
+          echo "Using $fex"
+          "$fex" "$FEX_ROOTFS/bin/true"
+          for relocate in 0 1; do
+            echo "HEMATITE_FORCE_RELOCATE=$relocate"
+            HEMATITE_FORCE_RELOCATE="$relocate" timeout 60s "$fex" "$PWD/release/hematite" \
+              run "$PWD/hematite-source/tests/homebrew/hello/build/hello.exe" 2>&1 | tee "hello-$relocate.log"
+            grep -F 'ok   TEB self pointer via gs:[0x30]' "hello-$relocate.log"
+            grep -Fx 'all checks passed' "hello-$relocate.log"
+          done
