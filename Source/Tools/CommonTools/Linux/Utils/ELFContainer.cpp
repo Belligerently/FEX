@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 /*
 $info$
 tags: glue|elf-parsing
@@ -15,6 +16,7 @@ $end_info$
 #include <FEXHeaderUtils/SymlinkChecks.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <elf.h>
 #include <fcntl.h>
@@ -64,26 +66,15 @@ ELFContainer::ELFType ELFContainer::GetELFType(int FD) {
   //
   // We can't use dup since that makes the FD have the same underlying state backing both FDs.
 
-  // We need to first determine the file size through fstat.
-  struct stat buf {};
-  if (fstat(FD, &buf) == -1) {
-    // Couldn't get size.
-    return ELFType::TYPE_NONE;
-  }
-
   constexpr size_t ELFHeaderSize = std::max(sizeof(Elf32_Ehdr), sizeof(Elf64_Ehdr));
-  if (buf.st_size < ELFHeaderSize) {
-    // Is not a valid ELF.
-    return ELFType::TYPE_NONE;
-  }
-
   std::array<char, ELFHeaderSize> RawFile;
 
-  // Read the header so we can tell if it is a supported ELF file.
-  // Can't adjust file offset, so use pread.
-  if (pread(FD, RawFile.data(), RawFile.size(), 0) != RawFile.size()) {
-    // Couldn't read
-    LogMan::Msg::EFmt("Couldn't read potential ELF FD");
+  // A short read already identifies a file too small to be an ELF. Do not stat it first.
+  ssize_t Size;
+  do {
+    Size = pread(FD, RawFile.data(), RawFile.size(), 0);
+  } while (Size < 0 && errno == EINTR);
+  if (Size != static_cast<ssize_t>(RawFile.size())) {
     return ELFType::TYPE_NONE;
   }
 

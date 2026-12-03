@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 #pragma once
 #include "Interface/Context/Context.h"
 #include <FEXCore/Utils/LogManager.h>
@@ -10,7 +11,6 @@
 #include <FEXCore/fextl/robin_map.h>
 #include <FEXCore/fextl/robin_set.h>
 #include <FEXCore/fextl/vector.h>
-#include <FEXCore/fextl/memory_resource.h>
 
 #include <cstdint>
 #include <span>
@@ -115,9 +115,8 @@ struct GuestToHostMap {
 
   bool Erase(uint64_t Address, const LookupCacheWriteLockToken&) {
     // Sever any links to this block
-    auto lower = BlockLinks->lower_bound({Address, nullptr});
-    auto upper = BlockLinks->upper_bound({Address, reinterpret_cast<FEXCore::Context::ExitFunctionLinkData*>(UINTPTR_MAX)});
-    for (auto it = lower; it != upper; it = BlockLinks->erase(it)) {
+    for (auto it = BlockLinks->lower_bound({Address, nullptr});
+         it != BlockLinks->end() && it->first.GuestDestination == Address; it = BlockLinks->erase(it)) {
       it->second(it->first.HostLink);
     }
 
@@ -235,8 +234,12 @@ public:
     // If host pointer was found in L2 or L3, then add it to the counter.
     // Keeping track not L1 misses, but specifically L2/L3 hits.
     ++L2L3CacheHits;
+    // The resize decision has second-scale granularity. Avoid reading a clock for every cache hit.
+    if (L2L3CacheHits != 1 && L2L3CacheHits % SampleHitInterval != 0) {
+      return;
+    }
 
-    const auto CurrentTime = std::chrono::system_clock::now();
+    const auto CurrentTime = std::chrono::steady_clock::now();
     const auto Period = CurrentTime - LastPeriod;
     if (Period >= SamplePeriod) {
       // If larger than the sample period then check if we need to increase L1 cache size.
@@ -476,7 +479,8 @@ private:
 
   size_t CurrentL1Entries = MIN_L1_ENTRIES;
   uint64_t L2L3CacheHits {};
-  std::chrono::time_point<std::chrono::system_clock> LastPeriod {};
+  std::chrono::steady_clock::time_point LastPeriod {std::chrono::steady_clock::now()};
+  constexpr static uint64_t SampleHitInterval {64};
   constexpr static std::chrono::seconds SamplePeriod {1};
   FEX_CONFIG_OPT(DynamicL1CacheIncreaseCountHeuristic, DYNAMICL1CACHEINCREASECOUNTHEURISTIC);
   FEX_CONFIG_OPT(DynamicL1CacheDecreaseCountHeuristic, DYNAMICL1CACHEDECREASECOUNTHEURISTIC);

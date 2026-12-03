@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Upstream portions are licensed under MIT. See LICENSE.
 cmake_minimum_required(VERSION 3.14)
 project(FEX C CXX ASM)
 
@@ -10,6 +12,10 @@ option(BUILD_THUNKS "Build thunks" FALSE)
 option(ENABLE_CLANG_THUNKS "Build thunks with clang" TRUE)
 
 option(BUILD_FEXCONFIG "Build FEXConfig" TRUE)
+option(BUILD_FEX_RUNTIME_ONLY "Omit auxiliary tools from the Linux runtime build" OFF)
+option(ENABLE_RUST_WILDCARD "Build the configuration wildcard matcher in Rust" OFF)
+option(ENABLE_PGO_GENERATE "Instrument the Linux host build for Clang PGO" OFF)
+set(FEX_PGO_PROFILE "" CACHE FILEPATH "Indexed Clang PGO profile for the Linux host build")
 option(ENABLE_IWYU "Enable the Include What You Use sanitizer" FALSE)
 option(ENABLE_LTO "Enable LTO with compilation" TRUE)
 option(ENABLE_COVERAGE "Enable Code Coverage" FALSE)
@@ -112,6 +118,28 @@ else ()
   if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${CLANG_MINIMUM_VERSION})
     message(FATAL_ERROR "Clang version too old for FEX. Need at least "
       "${CLANG_MINIMUM_VERSION} but has ${CMAKE_CXX_COMPILER_VERSION}")
+  endif()
+endif()
+
+## Profile-Guided Optimization ##
+if (ENABLE_PGO_GENERATE OR FEX_PGO_PROFILE)
+  if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "FEX PGO requires Clang targeting Linux")
+  endif()
+
+  if (ENABLE_PGO_GENERATE AND FEX_PGO_PROFILE)
+    message(FATAL_ERROR "Choose PGO instrumentation or profile use for this build")
+  elseif (ENABLE_PGO_GENERATE)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-generate>")
+    add_link_options(-fprofile-generate)
+    add_compile_definitions(FEX_PGO_GENERATE=1)
+  else()
+    get_filename_component(FEX_PGO_PROFILE "${FEX_PGO_PROFILE}" ABSOLUTE)
+    if (NOT EXISTS "${FEX_PGO_PROFILE}" OR IS_DIRECTORY "${FEX_PGO_PROFILE}")
+      message(FATAL_ERROR "Indexed PGO profile does not exist: ${FEX_PGO_PROFILE}")
+    endif()
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-use=${FEX_PGO_PROFILE}>")
+    add_link_options("-fprofile-use=${FEX_PGO_PROFILE}")
   endif()
 endif()
 

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 /*
 $info$
 tags: LinuxSyscalls|syscalls-shared
@@ -42,6 +43,10 @@ $end_info$
 #include <sys/wait.h>
 #include <unistd.h>
 #include <sys/fsuid.h>
+
+#ifdef FEX_PGO_GENERATE
+extern "C" int __llvm_profile_write_file();
+#endif
 
 ARG_TO_STR(idtype_t, "%u")
 
@@ -585,6 +590,10 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     FEX::HLE::_SyscallHandler->GetSignalDelegator()->SaveTelemetry();
     FEX::HLE::_SyscallHandler->TM.CleanupForExit();
 
+#ifdef FEX_PGO_GENERATE
+    // The raw exit syscall bypasses compiler-rt's normal exit handler.
+    __llvm_profile_write_file();
+#endif
     syscall(SYSCALL_DEF(exit_group), status);
     // This will never be reached
     std::terminate();

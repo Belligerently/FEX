@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+// Upstream portions are licensed under MIT. See LICENSE.
 #include <FEXCore/fextl/string.h>
 #include <FEXCore/Utils/Allocator.h>
 #include <FEXCore/Utils/WildcardMatcher.h>
@@ -45,4 +47,21 @@ TEST_CASE("Wildcard regex simple") {
 TEST_CASE("FEX regex") {
   CHECK(Matches("*Config*", "/home/ubuntu/.fex-emu/Config.json"));
   CHECK(Matches("*Config.json", "/home/ubuntu/.fex-emu/Config.json"));
+}
+
+TEST_CASE("Wildcard matching keeps literal order without recursive backtracking") {
+  CHECK(Matches("", ""));
+  CHECK(!Matches("", "a"));
+  CHECK(!Matches("abc*bc", "abc"));
+  CHECK(Matches("a**b*a", "abba"));
+  CHECK(!Matches("a**b*a", "aabaX"));
+  CHECK(Matches(std::string_view("a*\0z", 4), std::string_view("ab\0z", 4)));
+
+  fextl::string Pattern;
+  for (int Index = 0; Index < 20; ++Index) {
+    Pattern += "*a";
+  }
+  Pattern += "*b";
+  CHECK(!Matches(Pattern, fextl::string(80, 'a') + "bba"));
+  CHECK(Matches(Pattern, fextl::string(80, 'a') + "b"));
 }
