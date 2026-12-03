@@ -71,7 +71,7 @@ def map_guest_samples(profiler, perf_data, pid, folder, name, logs):
             return ranges[index][2]
         return ""
 
-    samples = subprocess.check_output([profiler, "script", "-F", "ip", "-i", perf_data], text=True)
+    samples = subprocess.check_output([profiler, "script", "--hide-call-graph", "-F", "ip", "-i", perf_data], text=True)
     guest_count = Counter()
     host_examples = {}
     total = 0
@@ -145,7 +145,7 @@ def run(fex, args, folder, name, *, duration=SECONDS, profiler=None, guest_map=F
                 perf_data = args.logs / f"{name}.perf.data"
                 watcher = subprocess.Popen(
                     [profiler, "record", "-q", "-F", "199", "-e", "cpu-clock:u",
-                     "--call-graph", "fp", "-p", str(process.pid), "-o", perf_data],
+                     "-p", str(process.pid), "-o", perf_data],
                     start_new_session=True,
                 )
             until = start + 90
